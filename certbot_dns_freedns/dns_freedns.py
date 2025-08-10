@@ -119,12 +119,15 @@ class _FreeDNSClient(object):
                 return
             else:
                 logger.info("update {0}".format(record["id"]))
-                self._update_txt_record(
+                success = self._update_txt_record(
                     zone_id, record["id"], record_name, record_content
                 )
         else:
             logger.info("insert new txt record")
-            self._insert_txt_record(zone_id, record_name, record_content)
+            success = self._insert_txt_record(zone_id, record_name, record_content)
+        if not success:
+            raise Exception("Problems adding txt record! See the log")
+
 
     def del_txt_record(self, domain, record_name, record_content):
         self._login()
@@ -179,6 +182,7 @@ class _FreeDNSClient(object):
             title = soup.find("title")
             if "Problems" not in title.text:
                 return True
+            logger.debug("save response: %s", response.text)
         return False
 
     def get_existing_txt(self, zone_id, record_name, record_content):
