@@ -62,10 +62,19 @@ class Authenticator(dns_common.DNSAuthenticator):
         )
 
     def _get_freedns_client(self):
-        return _FreeDNSClient(
-            self.credentials.conf("username"),
-            self.credentials.conf("password"),
-        )
+        # Reuse one client (and one login) for the whole certbot run. The base
+        # DNSAuthenticator calls _perform and _cleanup once per name (SAN), and
+        # each does its own login, so an unmemoized client logs in 2*N times for
+        # an N-name cert. FreeDNS rate-limits repeated logins and returns the
+        # throttled attempts as an unauthenticated page, which then surfaces as
+        # the misleading "Domain not known" from _find_managed_zone_id.
+        # Memoizing keeps the whole run to a single login.
+        if getattr(self, "_freedns_client", None) is None:
+            self._freedns_client = _FreeDNSClient(
+                self.credentials.conf("username"),
+                self.credentials.conf("password"),
+            )
+        return self._freedns_client
 
 
 class _FreeDNSClient(object):
@@ -89,11 +98,21 @@ class _FreeDNSClient(object):
         self.session = requests.Session()
         logger.debug("logging in")
         logindata = {'action': 'auth', 'submit': 'Login', 'username': self.username, 'password': self.password}
-        response = self.session.post(self._get_url('/zc.php?step=2'), params=logindata)
+        # Post the credentials as a form body and confirm the session cookie is
+        # set. FreeDNS answers a rejected or throttled login with HTTP 200 and an
+        # "Invalid UserID/Pass" page, so a status-code check alone treats a failed
+        # login as success and only fails later with "Domain not known". Checking
+        # for dns_cookie surfaces a real login failure as such.
+        self.session.post(self._get_url('/zc.php?step=2'), data=logindata)
 
-        if response.status_code == 200:
-            return True
-        return False
+        if 'dns_cookie' not in self.session.cookies:
+            self.session = None
+            raise errors.PluginError(
+                "FreeDNS login failed: no session cookie was set. Check the "
+                "username/password, or retry later -- FreeDNS rate-limits "
+                "repeated logins."
+            )
+        return True
 
     def _get_url(self, path):
         return "{0}{1}".format(self.endpoint, path)
